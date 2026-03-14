@@ -1,0 +1,155 @@
+import logging
+import os
+import io
+import ctypes
+
+import gi
+gi.require_version('Pango', '1.0')
+gi.require_version('PangoCairo', '1.0')
+from gi.repository import Pango, PangoCairo
+import cairo
+
+from telegram import Update, ReplyParameters
+from telegram.constants import ChatAction
+from telegram.ext import (
+    Application,
+    CommandHandler,
+    MessageHandler,
+    filters,
+    ContextTypes,
+)
+
+logging.basicConfig(
+    format="%(asctime)s - %(name)s - %(levelname)s - %(message)s", level=logging.INFO
+)
+logger = logging.getLogger(__name__)
+
+TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "")
+
+FONT_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "NotoSansKhmer-Regular.ttf")
+FONT_FAMILY = "Noto Sans Khmer"
+FONT_SIZE = 44
+IMAGE_WIDTH = 860
+MARGIN = 40
+LINE_SPACING = 1.5
+
+
+def register_font():
+    try:
+        fc = ctypes.CDLL("libfontconfig.so.1")
+        fc.FcInitLoadConfigAndFonts()
+        fc.FcConfigAppFontAddFile(None, FONT_PATH.encode())
+        PangoCairo.font_map_get_default().changed()
+        logger.info("Khmer font registered successfully")
+    except Exception as e:
+        logger.warning(f"Could not register font via fontconfig: {e}")
+
+
+def create_text_image(text: str) -> io.BytesIO:
+    content_width = IMAGE_WIDTH - MARGIN * 2
+
+    # First pass: measure height needed
+    tmp_surface = cairo.ImageSurface(cairo.FORMAT_RGB24, IMAGE_WIDTH, 100)
+    tmp_ctx = cairo.Context(tmp_surface)
+
+    layout = PangoCairo.create_layout(tmp_ctx)
+    layout.set_width(Pango.units_from_double(content_width))
+    layout.set_wrap(Pango.WrapMode.WORD_CHAR)
+    layout.set_spacing(int((LINE_SPACING - 1) * FONT_SIZE * Pango.SCALE))
+    layout.set_alignment(Pango.Alignment.LEFT)
+
+    fd = Pango.FontDescription()
+    fd.set_family(FONT_FAMILY)
+    fd.set_size(FONT_SIZE * Pango.SCALE)
+    layout.set_font_description(fd)
+    layout.set_text(text, -1)
+
+    _, logical = layout.get_pixel_extents()
+    content_height = logical.height
+    image_height = content_height + MARGIN * 2
+
+    # Second pass: render at correct size
+    surface = cairo.ImageSurface(cairo.FORMAT_RGB24, IMAGE_WIDTH, image_height)
+    ctx = cairo.Context(surface)
+
+    # White background
+    ctx.set_source_rgb(1, 1, 1)
+    ctx.paint()
+
+    # Black text
+    ctx.set_source_rgb(0.07, 0.07, 0.07)
+    ctx.move_to(MARGIN, MARGIN)
+
+    render_layout = PangoCairo.create_layout(ctx)
+    render_layout.set_width(Pango.units_from_double(content_width))
+    render_layout.set_wrap(Pango.WrapMode.WORD_CHAR)
+    render_layout.set_spacing(int((LINE_SPACING - 1) * FONT_SIZE * Pango.SCALE))
+    render_layout.set_alignment(Pango.Alignment.LEFT)
+    render_layout.set_font_description(fd)
+    render_layout.set_text(text, -1)
+
+    PangoCairo.show_layout(ctx, render_layout)
+
+    bio = io.BytesIO()
+    surface.write_to_png(bio)
+    bio.name = "text_report.png"
+    bio.seek(0)
+    return bio
+
+
+async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    await update.message.reply_text(
+        "សួស្តី! ផ្ញើអត្ថបទមកខ្ញុំ ខ្ញុំនឹងបង្កើតជា PNG ឲ្យ (ដូច screenshot ឯកសារ)។\n"
+        "ឧទាហរណ៍៖ ផ្ញើអត្ថបទរាយឈ្មោះ ពិន្ទុ ភាគរយ ជាដើម។"
+    )
+
+
+async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    await update.message.reply_text(
+        "គ្រាន់តែផ្ញើអត្ថបទណាមួយមក ខ្ញុំនឹងបង្កើតរូបភាព PNG ឲ្យ មានផ្ទៃស អក្សរខ្មៅ ច្បាស់។"
+    )
+
+
+async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if update.message.text:
+        text = update.message.text.strip()
+        if not text:
+            await update.message.reply_text(
+                "សូមផ្ញើអត្ថបទមកម្តងទៀត 😊",
+                reply_parameters=ReplyParameters(message_id=update.message.message_id)
+            )
+            return
+
+        await context.bot.send_chat_action(chat_id=update.effective_chat.id, action=ChatAction.UPLOAD_PHOTO)
+
+        try:
+            image_bytes = create_text_image(text)
+            await update.message.reply_photo(
+                photo=image_bytes,
+                reply_parameters=ReplyParameters(message_id=update.message.message_id)
+            )
+        except Exception as e:
+            logger.error(e)
+            await update.message.reply_text(
+                "មានបញ្ហា! សូមសាកម្តងទៀត ឬផ្ញើអត្ថបទខ្លីជាង។",
+                reply_parameters=ReplyParameters(message_id=update.message.message_id)
+            )
+
+
+def main():
+    if not TOKEN:
+        raise ValueError("TELEGRAM_BOT_TOKEN environment variable is not set!")
+
+    register_font()
+
+    application = Application.builder().token(TOKEN).build()
+    application.add_handler(CommandHandler("start", start))
+    application.add_handler(CommandHandler("help", help_command))
+    application.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_text))
+
+    print("Bot is running...")
+    application.run_polling(allowed_updates=Update.ALL_TYPES)
+
+
+if __name__ == "__main__":
+    main()
